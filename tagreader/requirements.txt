@@ -1,0 +1,11 @@
+torch==2.6.0
+torchvision==0.21.0
+ultralytics
+paddlepaddle==3.2.2
+paddleocr==3.4.1
+paddlex==3.4.3
+numpy
+PyYAML==6.0.2
+pillow
+tqdm
+pandas

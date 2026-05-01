@@ -41,7 +41,7 @@ BluetoothSerial SerialBT;
 static const char *BT_DEVICE_NAME = "ESP32_OV5640_CAM";
 static const char *BT_PIN_CODE    = "1234";   // change later if you want
 static const size_t BT_CHUNK_SIZE = 512;
-static const int DEFAULT_JPEG_QUALITY = 8;    // lower = better quality, practical high-quality default
+static const int DEFAULT_JPEG_QUALITY = 4;    // lower = better quality
 
 // ---------------------------
 // Image protocol header
@@ -63,7 +63,7 @@ struct __attribute__((packed)) ImageHeader {
 };
 
 String cmdBuffer;
-framesize_t currentFrameSize = FRAMESIZE_VGA;   // Start small for Bluetooth reliability
+framesize_t currentFrameSize = FRAMESIZE_XGA;   // Allocate buffers for the highest production size
 int currentJpegQuality = DEFAULT_JPEG_QUALITY;
 
 String btMacAddress() {
@@ -138,7 +138,7 @@ bool initCamera() {
   config.pixel_format = PIXFORMAT_JPEG;
   config.frame_size   = currentFrameSize;
   config.jpeg_quality = currentJpegQuality;
-  config.fb_count     = psramFound() ? 2 : 1;
+  config.fb_count     = 1;
 
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {

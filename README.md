@@ -1,4 +1,238 @@
-# ID Reader Bluetooth Camera
+# ID Reader
+
+This project captures an image from an ESP32 OV5640 camera over Classic Bluetooth,
+reads the cattle ear-tag number in the image with the bundled `tagreader`, and
+returns a confirmed four-digit tag ID.
+
+The main callable function is:
+
+```python
+from idreader import read_tag_id
+
+tag_id = read_tag_id()
+print(tag_id)
+```
+
+By default it captures up to 5 images, waits 3 seconds between attempts, and
+returns a tag only after the same number is read 2 times. If no tag number can be
+confirmed, it returns:
+
+```text
+0000
+```
+
+## Full Pipeline
+
+1. The Pi connects to the ESP over Classic Bluetooth RFCOMM.
+2. The Pi sends `PING`, `SIZE SVGA`, `QUALITY 4`, and `SNAP`.
+3. The ESP captures a JPEG and streams it back over Bluetooth.
+4. The Pi stores the image in `idreader/watch/`.
+5. The pipeline applies the configured orientation correction.
+6. `tagreader` detects the ear tag, crops it, and runs digit-only OCR.
+7. `idreader_main.read_tag_id()` repeats capture and OCR until one tag ID is read twice.
+
+## Main Files
+
+- `idreader_main.py`: final capture + OCR confirmation pipeline.
+- `capture_esp_bt.py`: Pi-side ESP32 Bluetooth capture helper.
+- `ESP_IDreader_cam_bt.ino`: ESP firmware for the OV5640 camera module.
+- `tagreader/`: bundled tag detection and OCR package.
+- `watch/`: captured JPEG files.
+
+## Install Requirements
+
+The camera capture code uses Python standard libraries plus Raspberry Pi
+Bluetooth tools. The tag reader has its own Python requirements.
+
+```bash
+cd /home/pi/idreader/tagreader
+chmod +x setup_pi.sh run_read_tag.sh
+./setup_pi.sh
+```
+
+The setup script installs a managed Python 3.11 runtime through `uv` and creates:
+
+```text
+/home/pi/idreader/tagreader/.venv311
+```
+
+This matters on the current Pi because system Python 3.13 can open Bluetooth
+RFCOMM sockets, but PaddleOCR is stable in the Python 3.11 tagreader venv.
+
+## Test The Tag Reader Only
+
+The included sample image should read tag `2850`:
+
+```bash
+cd /home/pi/idreader/tagreader
+./run_read_tag.sh test/capture_20260428_231339_332171.jpg outputs/test_run
+```
+
+Expected output includes:
+
+```text
+"digits": "2850"
+```
+
+## Run The Full ID Reader
+
+Because Bluetooth RFCOMM sockets often require elevated permissions on the Pi,
+run the full pipeline with `sudo` unless your user has been granted Bluetooth
+socket permissions:
+
+```bash
+cd /home/pi/idreader
+sudo python3 idreader_main.py
+```
+
+For the current hardware, the defaults are:
+
+- Bluetooth MAC: `F4:2D:C9:D1:2E:52`
+- Capture size: `SVGA`
+- JPEG quality: `4`
+- Capture timeout: `180`
+- Attempts: `5`
+- Match requirement: same tag number `2` times
+- Interval between attempts: `3` seconds
+- Image transform: `flip_h_rot270_cw`
+
+Override them from the command line if needed:
+
+```bash
+sudo python3 idreader_main.py \
+  --mac F4:2D:C9:D1:2E:52 \
+  --size SVGA \
+  --quality 4 \
+  --timeout 180 \
+  --interval 3 \
+  --max-attempts 5 \
+  --required-matches 2 \
+  --image-transform flip_h_rot270_cw
+```
+
+## Use From Another Python File
+
+Run the calling program with system Python so Bluetooth capture has RFCOMM socket
+support. `idreader_main.py` automatically calls tagreader through
+`tagreader/.venv311/bin/python`.
+
+```python
+from idreader import read_tag_id
+
+tag_id = read_tag_id()
+
+if tag_id == "0000":
+    print("No confirmed tag found")
+else:
+    print(f"Confirmed tag: {tag_id}")
+```
+
+You can also pass explicit settings:
+
+```python
+tag_id = read_tag_id(
+    mac="F4:2D:C9:D1:2E:52",
+    size="SVGA",
+    quality=4,
+    timeout=180,
+    interval_seconds=3,
+    max_attempts=5,
+    required_matches=2,
+    image_transform="flip_h_rot270_cw",
+)
+```
+
+The package is registered on this Pi as `idreader`, so the import works from
+outside `/home/pi/idreader` too. For example:
+
+```bash
+cd /tmp
+sudo python3 -c "from idreader import read_tag_id; print(read_tag_id())"
+```
+
+Debug files from OCR are written under:
+
+```text
+/home/pi/idreader/tagreader/outputs/idreader_pipeline/
+```
+
+Captured source images are written under:
+
+```text
+/home/pi/idreader/watch/
+```
+
+## Image Orientation
+
+The current live ESP32 image appears mirrored and rotated before OCR. The full
+pipeline defaults to:
+
+```text
+flip_h_rot270_cw
+```
+
+That means the image is flipped horizontally, then rotated 270 degrees clockwise.
+This was the best transform in the latest live orientation sweep.
+
+Available transform names are:
+
+```text
+none
+flip_h
+flip_v
+flip_both
+rot90_cw
+rot180
+rot270_cw
+flip_h_rot90_cw
+flip_h_rot180
+flip_h_rot270_cw
+```
+
+To read an already-captured image without changing it:
+
+```python
+from idreader import analyze_tag_image
+
+tag_id = analyze_tag_image("/home/pi/idreader/tagreader/test/capture_20260428_231339_332171.jpg")
+```
+
+To read an already-captured live ESP32 image with the orientation correction:
+
+```python
+from idreader import analyze_tag_image
+
+tag_id = analyze_tag_image(
+    "/home/pi/idreader/watch/capture_20260428_231339_332171.jpg",
+    image_transform="flip_h_rot270_cw",
+)
+```
+
+For tagreader-only shell tests:
+
+```bash
+cd /home/pi/idreader/tagreader
+IMAGE_TRANSFORM=flip_h_rot270_cw ./run_read_tag.sh /home/pi/idreader/watch/capture_20260428_231339_332171.jpg outputs/oriented_test
+```
+
+## Current Test Status
+
+The current environment is aligned:
+
+- `tagreader/.venv311` uses Python `3.11.15`
+- tagreader requirements pass `uv pip check`
+- the bundled sample image returns `2850` with `image_transform="none"`
+- the corrected XGA image reads `2850` with `image_transform="flip_h_rot270_cw"`
+- live SVGA capture works on the currently running ESP firmware
+- the full live two-capture confirmation returned `2850`
+- XGA still returns `ERR CAPTURE` until the updated ESP firmware is uploaded
+
+Important runtime split:
+
+- Use system `python3` for `idreader_main.py` because it supports Bluetooth RFCOMM sockets.
+- Use `tagreader/.venv311` for OCR; this is selected automatically by the pipeline.
+
+## Bluetooth Camera Details
 
 This project runs on the Raspberry Pi 5 and an ESP camera module with an OV5640 sensor.
 
@@ -124,7 +358,7 @@ Run the verified working command:
 
 ```bash
 cd /home/pi/idreader
-sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size XGA --quality 4 --timeout 180
+sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size SVGA --quality 4 --timeout 180
 ```
 
 ### 8. Confirm The Image Was Saved
@@ -142,7 +376,7 @@ After the new Pi has been set up once, capture images with:
 
 ```bash
 cd /home/pi/idreader
-sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size XGA --quality 4 --timeout 180
+sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size SVGA --quality 4 --timeout 180
 ```
 
 ### 10. If The ESP MAC Changes
@@ -153,7 +387,7 @@ You can also try name-based discovery:
 
 ```bash
 cd /home/pi/idreader
-sudo ./capture_esp_bt.py --size XGA --quality 4 --timeout 180
+sudo ./capture_esp_bt.py --size SVGA --quality 4 --timeout 180
 ```
 
 ## Current Status
@@ -169,7 +403,7 @@ Verified stable capture on this setup:
 
 - Bluetooth MAC: `F4:2D:C9:D1:2E:52`
 - Sensor: `OV5640`
-- Highest stable tested capture: `XGA` (`1024x768`)
+- Current live capture size: `SVGA` (`800x600`)
 - Best working JPEG quality: `4`
 
 Tested but not stable on this setup:
@@ -236,23 +470,24 @@ Open a terminal on the Pi and run:
 
 ```bash
 cd /home/pi/idreader
-sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size XGA --quality 4 --timeout 180
+sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size SVGA --quality 4 --timeout 180
 ```
 
-This is the recommended command for your current hardware because it is the highest stable quality that was verified.
+This is the recommended command for your current hardware because SVGA is the
+highest live capture size currently returning images from the ESP.
 
-If you want a smaller and faster image:
+If you need a smaller image for Bluetooth debugging:
 
 ```bash
 cd /home/pi/idreader
-sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size VGA --quality 4 --timeout 120
+sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size VGA --quality 4 --timeout 180
 ```
 
 If you want to try automatic discovery by name instead of passing the MAC:
 
 ```bash
 cd /home/pi/idreader
-sudo ./capture_esp_bt.py --size XGA --quality 4 --timeout 180
+sudo ./capture_esp_bt.py --size SVGA --quality 4 --timeout 180
 ```
 
 ## What The Command Does
@@ -286,7 +521,7 @@ Example saved file:
 If you want to send commands manually for debugging, the command flow is:
 
 - `PING`
-- `SIZE XGA`
+- `SIZE SVGA`
 - `QUALITY 4`
 - `SNAP`
 
@@ -305,7 +540,7 @@ Working example:
 
 ```bash
 cd /home/pi/idreader
-sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size XGA --quality 4 --timeout 180
+sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size SVGA --quality 4 --timeout 180
 ```
 
 ## Older Generic Examples
@@ -340,9 +575,10 @@ Saved images will appear in:
 ## Notes
 
 - `QUALITY` uses the ESP camera scale where lower numbers mean better JPEG quality.
-- On this hardware, the highest stable tested setting is `--size XGA --quality 4`.
+- On this hardware, live SVGA capture reads `2850` after the orientation and OCR-candidate correction.
+- If XGA returns `ERR CAPTURE`, upload the current ESP firmware; the older running firmware initialized the camera at VGA and did not allocate enough buffer space for XGA.
 - `QSXGA`, `QXGA`, `UXGA`, and `SXGA` were tested, but capture failed with `ERR CAPTURE`.
-- `VGA` is faster, but `XGA` is better when you need downstream feature extraction.
+- `VGA` is too blurry for this tag. `SVGA` is the current working default.
 - The updated ESP tuning enables automatic white balance, exposure control, gamma correction, and lens correction to reduce green tint and make colors look more natural.
 - The Pi script validates the `PING` reply before requesting an image.
 - The ESP sends a binary header with the JPEG size and dimensions before the image bytes.
@@ -359,13 +595,15 @@ Live hardware capture has been confirmed from this Pi session.
 
 Verified captures:
 
-1. `VGA` capture succeeded
-2. `XGA --quality 4` capture succeeded
-3. saved JPEGs were verified on disk
+1. XGA test image with `flip_h_rot270_cw` reads `2850`
+2. tagreader sample image still reads `2850`
+3. live SVGA single-capture pipeline returned `2850`
+4. final default live run returned `2850` after two matching `2850` reads within 5 attempts
+5. live XGA currently returns `ERR CAPTURE` until the updated ESP firmware is uploaded
 
 Current recommended command:
 
 ```bash
 cd /home/pi/idreader
-sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size XGA --quality 4 --timeout 180
+sudo ./capture_esp_bt.py --mac F4:2D:C9:D1:2E:52 --size SVGA --quality 4 --timeout 180
 ```
