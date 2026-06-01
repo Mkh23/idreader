@@ -76,6 +76,10 @@ The command writes:
 - `outputs/<image>_ocr_candidates.json`
 - OCR variant images under `outputs/<image>_ocr_variants/`
 
+For faster live runs where only the JSON result is needed, pass
+`--no_debug_images` through `src/read_tag_image.py`. The top-level
+`read_tag_id()` pipeline uses this mode automatically.
+
 ## Direct Python Usage
 
 ```python
@@ -95,5 +99,6 @@ print(result.digits)
 
 - The active OCR path is digit-only. It deliberately strips non-digit characters.
 - `expected_length=4` is used by default because the current tags are four digits.
+- OCR now tries a bounded, prioritized variant list and stops early after a strong exact-length read, keeping the top-level Pi pipeline under the 40 second process budget.
 - The bundled server recognizer is more accurate on the current night image than the mobile recognizer, but it is heavier. If Pi speed is too slow, test `PP-OCRv5_mobile_rec` later.
 - Training data, old experiments, large archives, and generated runs are not included in this deployment folder.

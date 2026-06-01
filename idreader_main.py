@@ -30,11 +30,14 @@ DEFAULT_MAC = "F4:2D:C9:D1:2E:52"
 DEFAULT_SIZE = "SVGA"
 DEFAULT_QUALITY = 4
 DEFAULT_TIMEOUT = 180.0
-DEFAULT_INTERVAL_SECONDS = 3.0
-DEFAULT_MAX_ATTEMPTS = 5
-DEFAULT_REQUIRED_MATCHES = 2
+DEFAULT_INTERVAL_SECONDS = 1.0
+DEFAULT_MAX_ATTEMPTS = 1
+DEFAULT_REQUIRED_MATCHES = 1
 DEFAULT_FALLBACK_TAG_ID = "0000"
 DEFAULT_IMAGE_TRANSFORM = "flip_h_rot270_cw"
+DEFAULT_PROCESS_TIMEOUT_SECONDS = 38.0
+DEFAULT_TAGREADER_TIMEOUT_SECONDS = 30.0
+MAX_ALLOWED_ATTEMPTS = 1
 
 
 AttemptCallback = Callable[[int, Path | None, str | None, Exception | None], None]
@@ -54,9 +57,11 @@ def analyze_tag_image(
     min_det_conf: float = 0.15,
     device: str = "cpu",
     image_transform: str = "none",
+    tagreader_timeout: float | None = DEFAULT_TAGREADER_TIMEOUT_SECONDS,
+    save_debug_images: bool = True,
 ) -> str:
     """Read a tag number from one already-captured image."""
-    image_path = Path(image_path)
+    image_path = Path(image_path).expanduser().resolve()
     if output_dir is None:
         timestamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         output_dir = TAGREADER_OUTPUT_DIR / f"{image_path.stem}_{timestamp}"
@@ -87,14 +92,20 @@ def analyze_tag_image(
     ]
     if expected_length is not None:
         command.extend(["--expected_length", str(expected_length)])
+    if not save_debug_images:
+        command.append("--no_debug_images")
 
-    completed = subprocess.run(
-        command,
-        cwd=TAGREADER_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=TAGREADER_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=tagreader_timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"tagreader timed out after {tagreader_timeout:.1f}s: {image_path}") from exc
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout).strip()
         raise RuntimeError(f"tagreader failed with code {completed.returncode}: {detail}")
@@ -133,23 +144,34 @@ def read_tag_id(
     if required_matches < 1:
         raise ValueError("required_matches must be at least 1")
 
+    max_attempts = min(max_attempts, MAX_ALLOWED_ATTEMPTS)
+    required_matches = min(required_matches, max_attempts)
     counts: Counter[str] = Counter()
     watch_dir = Path(watch_dir)
     tagreader_output_dir = Path(tagreader_output_dir)
+    deadline = time.monotonic() + DEFAULT_PROCESS_TIMEOUT_SECONDS
 
     for attempt in range(1, max_attempts + 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 1.0:
+            break
+
         image_path: Path | None = None
         tag_id: str | None = None
         error: Exception | None = None
 
         try:
+            capture_timeout = max(1.0, min(timeout, remaining - 1.0))
             image_path = capture_image(
                 mac=mac,
                 size=size,
                 quality=quality,
                 output_dir=watch_dir,
-                timeout=timeout,
+                timeout=capture_timeout,
             )
+            remaining = deadline - time.monotonic()
+            if remaining <= 1.0:
+                raise TimeoutError("idreader time budget expired before OCR")
             tag_id = analyze_tag_image(
                 image_path=image_path,
                 expected_length=expected_length,
@@ -157,6 +179,8 @@ def read_tag_id(
                 min_det_conf=min_det_conf,
                 device=device,
                 image_transform=image_transform,
+                tagreader_timeout=max(1.0, min(DEFAULT_TAGREADER_TIMEOUT_SECONDS, remaining)),
+                save_debug_images=False,
             )
             if tag_id:
                 counts[tag_id] += 1
@@ -170,8 +194,9 @@ def read_tag_id(
         if on_attempt is not None:
             on_attempt(attempt, image_path, tag_id, error)
 
-        if attempt < max_attempts:
-            time.sleep(interval_seconds)
+        remaining = deadline - time.monotonic()
+        if attempt < max_attempts and remaining > 1.0:
+            time.sleep(min(interval_seconds, max(0.0, remaining - 1.0)))
 
     return fallback_tag_id
 

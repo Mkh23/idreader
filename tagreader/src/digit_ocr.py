@@ -14,6 +14,8 @@ import numpy as np
 DIGIT_RE = re.compile(r"\d+")
 VARIANT_ANGLE_RE = re.compile(r"(?:^|[+:])a(-?\d+)_")
 VARIANT_Y_RE = re.compile(r"_y(\d+\.\d+)_")
+DEFAULT_EARLY_STOP_CONFIDENCE = 0.80
+DEFAULT_MAX_OCR_VARIANTS = 36
 
 
 @dataclass(frozen=True)
@@ -91,9 +93,9 @@ def sharpen_gray_contrast(image: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(clahe, cv2.COLOR_GRAY2BGR)
 
 
-def make_ocr_variants(
+def _iter_ocr_variants(
     tag_crop: np.ndarray,
-    angles: Sequence[int] = (10, 15, 20, 0, -10, 30),
+    angles: Sequence[int] = (10, -10, 15, 20, 0, 30),
     vertical_crops: Sequence[Tuple[float, float]] = (
         (0.15, 0.95),
         (0.20, 1.0),
@@ -101,8 +103,7 @@ def make_ocr_variants(
         (0.0, 1.0),
         (0.10, 1.0),
     ),
-) -> List[OCRVariant]:
-    variants: List[OCRVariant] = []
+) -> Iterable[OCRVariant]:
     for angle in angles:
         rotated = rotate_in_place(tag_crop, angle)
         height = rotated.shape[0]
@@ -113,27 +114,32 @@ def make_ocr_variants(
             if crop.size == 0:
                 continue
             base_name = f"a{angle}_y{y0_frac:.2f}_{y1_frac:.2f}"
-            variants.append(OCRVariant(f"{base_name}_color", normalize_for_recognition(crop)))
-            variants.append(
-                OCRVariant(f"{base_name}_gray", normalize_for_recognition(enhance_gray_contrast(crop)))
-            )
-            variants.append(
-                OCRVariant(f"{base_name}_green", normalize_for_recognition(enhance_green_channel(crop)))
-            )
+            yield OCRVariant(f"{base_name}_color", normalize_for_recognition(crop))
+            yield OCRVariant(f"{base_name}_gray", normalize_for_recognition(enhance_gray_contrast(crop)))
+            yield OCRVariant(f"{base_name}_green", normalize_for_recognition(enhance_green_channel(crop)))
             if angle in (10, 15, 20):
-                variants.append(
-                    OCRVariant(
-                        f"{base_name}_sharp",
-                        normalize_for_recognition(sharpen_color(crop), target_height=128),
-                    )
+                yield OCRVariant(
+                    f"{base_name}_sharp",
+                    normalize_for_recognition(sharpen_color(crop), target_height=128),
                 )
-                variants.append(
-                    OCRVariant(
-                        f"{base_name}_sharp_gray",
-                        normalize_for_recognition(sharpen_gray_contrast(crop), target_height=128),
-                    )
+                yield OCRVariant(
+                    f"{base_name}_sharp_gray",
+                    normalize_for_recognition(sharpen_gray_contrast(crop), target_height=128),
                 )
-    return variants
+
+
+def make_ocr_variants(
+    tag_crop: np.ndarray,
+    angles: Sequence[int] = (10, -10, 15, 20, 0, 30),
+    vertical_crops: Sequence[Tuple[float, float]] = (
+        (0.15, 0.95),
+        (0.20, 1.0),
+        (0.25, 1.0),
+        (0.0, 1.0),
+        (0.10, 1.0),
+    ),
+) -> List[OCRVariant]:
+    return list(_iter_ocr_variants(tag_crop, angles=angles, vertical_crops=vertical_crops))
 
 
 def score_candidate(text: str, confidence: float, expected_length: Optional[int]) -> float:
@@ -383,13 +389,15 @@ class PaddleDigitRecognizer:
         model_dir: Optional[str] = None,
         device: str = "cpu",
         expected_length: Optional[int] = None,
-        early_stop_confidence: float = 0.99,
+        early_stop_confidence: float = DEFAULT_EARLY_STOP_CONFIDENCE,
+        max_variants: Optional[int] = DEFAULT_MAX_OCR_VARIANTS,
     ) -> None:
         self.model_name = model_name
         self.model_dir = model_dir
         self.device = device
         self.expected_length = expected_length
         self.early_stop_confidence = early_stop_confidence
+        self.max_variants = max_variants
         self._recognizer = None
 
     def _load(self):
@@ -419,13 +427,15 @@ class PaddleDigitRecognizer:
         debug_dir: Optional[Path] = None,
     ) -> Tuple[Optional[OCRCandidate], List[OCRCandidate]]:
         recognizer = self._load()
-        variants = make_ocr_variants(tag_crop)
         candidates: List[OCRCandidate] = []
 
         if debug_dir is not None:
             debug_dir.mkdir(parents=True, exist_ok=True)
 
-        for variant in variants:
+        for index, variant in enumerate(_iter_ocr_variants(tag_crop), start=1):
+            if self.max_variants is not None and index > self.max_variants:
+                break
+
             image_path: Optional[Path] = None
             if debug_dir is not None:
                 image_path = debug_dir / f"{variant.name}.png"

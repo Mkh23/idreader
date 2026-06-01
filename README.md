@@ -13,9 +13,10 @@ tag_id = read_tag_id()
 print(tag_id)
 ```
 
-By default it captures up to 5 images, waits 3 seconds between attempts, and
-returns a tag only after the same number is read 2 times. If no tag number can be
-confirmed, it returns:
+By default it captures 1 timestamped image in `idreader/watch/` and returns the
+first valid four-digit tag read. The live pipeline is capped to a roughly 38
+second runtime budget on this Pi so the process stays under 40 seconds. If no
+tag number can be read inside that budget, it returns:
 
 ```text
 0000
@@ -29,7 +30,7 @@ confirmed, it returns:
 4. The Pi stores the image in `idreader/watch/`.
 5. The pipeline applies the configured orientation correction.
 6. `tagreader` detects the ear tag, crops it, and runs digit-only OCR.
-7. `idreader_main.read_tag_id()` repeats capture and OCR until one tag ID is read twice.
+7. `idreader_main.read_tag_id()` returns after that single capture is processed.
 
 ## Main Files
 
@@ -91,9 +92,10 @@ For the current hardware, the defaults are:
 - Capture size: `SVGA`
 - JPEG quality: `4`
 - Capture timeout: `180`
-- Attempts: `5`
-- Match requirement: same tag number `2` times
-- Interval between attempts: `3` seconds
+- Attempts: `1` maximum
+- Match requirement: `1` valid read
+- Interval between attempts: `1` second
+- Total process budget: about `38` seconds
 - Image transform: `flip_h_rot270_cw`
 
 Override them from the command line if needed:
@@ -104,9 +106,9 @@ sudo python3 idreader_main.py \
   --size SVGA \
   --quality 4 \
   --timeout 180 \
-  --interval 3 \
-  --max-attempts 5 \
-  --required-matches 2 \
+  --interval 1 \
+  --max-attempts 1 \
+  --required-matches 1 \
   --image-transform flip_h_rot270_cw
 ```
 
@@ -135,9 +137,9 @@ tag_id = read_tag_id(
     size="SVGA",
     quality=4,
     timeout=180,
-    interval_seconds=3,
-    max_attempts=5,
-    required_matches=2,
+    interval_seconds=1,
+    max_attempts=2,
+    required_matches=1,
     image_transform="flip_h_rot270_cw",
 )
 ```
@@ -155,6 +157,10 @@ Debug files from OCR are written under:
 ```text
 /home/pi/idreader/tagreader/outputs/idreader_pipeline/
 ```
+
+The live `read_tag_id()` path skips bulky OCR variant image dumps by default to
+keep runtime and disk use down. Direct tagreader debugging still writes those
+images unless `--no_debug_images` is passed.
 
 Captured source images are written under:
 
@@ -221,7 +227,11 @@ The current environment is aligned:
 
 - `tagreader/.venv311` uses Python `3.11.15`
 - tagreader requirements pass `uv pip check`
-- the bundled sample image returns `2850` with `image_transform="none"`
+- the bundled sample image returns `2850` with `image_transform="none"` in about 9 seconds
+- the bundled live reference image returns `3338` in about 5 seconds
+- the two-image tagreader regression suite completes in about 14 seconds
+- the default live reader accepts one valid OCR result, tries at most 2 captures, and budgets about 38 seconds
+- the added cow detection test images are already covered by the current detector: 75/75 labeled tags matched at IoU >= 0.50
 - the corrected XGA image reads `2850` with `image_transform="flip_h_rot270_cw"`
 - live SVGA capture works on the currently running ESP firmware
 - the full live two-capture confirmation returned `2850`

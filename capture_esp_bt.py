@@ -5,12 +5,14 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
 MAGIC = b"IMG1"
 HEADER_STRUCT = struct.Struct("<4sIHHB3s")
 DEFAULT_DEVICE_NAME = "ESP32_OV5640_CAM"
+_READY_CHECKED_DEVICES: set[str] = set()
 
 
 def discover_mac(name: str) -> str | None:
@@ -39,10 +41,101 @@ def discover_mac(name: str) -> str | None:
     return None
 
 
-def read_exact(sock: socket.socket, size: int) -> bytes:
+def _bluetoothctl_info(mac: str, timeout: float = 8.0) -> tuple[bool, bool, bool]:
+    try:
+        result = subprocess.run(
+            ["bluetoothctl", "info", mac],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False, False, False
+
+    output = result.stdout or ""
+    paired = "Paired: yes" in output
+    trusted = "Trusted: yes" in output
+    connected = "Connected: yes" in output
+    return paired, trusted, connected
+
+
+def ensure_device_ready(
+    mac: str,
+    name: str = DEFAULT_DEVICE_NAME,
+    timeout: float = 18.0,
+) -> bool:
+    """Best-effort first-use BlueZ readiness check for the ESP32 camera.
+
+    Capture still opens a fresh RFCOMM socket, so this only makes sure BlueZ
+    is powered on, trusts the known ESP32 MAC, and asks BlueZ to connect before
+    the first socket attempt. The check is cached per process to avoid slowing
+    down retries.
+    """
+    if not mac or mac in _READY_CHECKED_DEVICES:
+        return True
+
+    deadline = time.monotonic() + max(1.0, timeout)
+
+    def remaining(default: float) -> float:
+        return max(1.0, min(default, deadline - time.monotonic()))
+
+    ok = False
+    try:
+        subprocess.run(
+            ["bluetoothctl", "power", "on"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=remaining(5.0),
+        )
+
+        paired, trusted, connected = _bluetoothctl_info(mac, timeout=remaining(6.0))
+        if paired and not trusted:
+            subprocess.run(
+                ["bluetoothctl", "trust", mac],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=remaining(5.0),
+            )
+            paired, trusted, connected = _bluetoothctl_info(mac, timeout=remaining(5.0))
+
+        if paired and not connected and time.monotonic() < deadline:
+            cmds = f"power on\ntrust {mac}\nconnect {mac}\nexit\n"
+            subprocess.run(
+                ["bluetoothctl"],
+                input=cmds,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=remaining(10.0),
+            )
+            paired, trusted, connected = _bluetoothctl_info(mac, timeout=remaining(5.0))
+
+        ok = paired and (trusted or connected)
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        ok = False
+    finally:
+        _READY_CHECKED_DEVICES.add(mac)
+
+    return ok
+
+
+def _set_timeout_for_deadline(sock: socket.socket, deadline: float | None) -> None:
+    if deadline is None:
+        return
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Capture timed out")
+    sock.settimeout(remaining)
+
+
+def read_exact(sock: socket.socket, size: int, deadline: float | None = None) -> bytes:
     chunks = []
     remaining = size
     while remaining > 0:
+        _set_timeout_for_deadline(sock, deadline)
         chunk = sock.recv(remaining)
         if not chunk:
             raise ConnectionError(f"Socket closed while reading {size} bytes")
@@ -51,9 +144,10 @@ def read_exact(sock: socket.socket, size: int) -> bytes:
     return b"".join(chunks)
 
 
-def read_line(sock: socket.socket, initial: bytes = b"") -> str:
+def read_line(sock: socket.socket, initial: bytes = b"", deadline: float | None = None) -> str:
     data = bytearray(initial)
     while True:
+        _set_timeout_for_deadline(sock, deadline)
         chunk = sock.recv(1)
         if not chunk:
             if data:
@@ -65,23 +159,24 @@ def read_line(sock: socket.socket, initial: bytes = b"") -> str:
     return data.decode("utf-8", errors="replace").strip()
 
 
-def send_command(sock: socket.socket, command: str) -> None:
+def send_command(sock: socket.socket, command: str, deadline: float | None = None) -> None:
+    _set_timeout_for_deadline(sock, deadline)
     sock.sendall(command.encode("ascii") + b"\n")
 
 
-def receive_image(sock: socket.socket) -> tuple[bytes, int, int, str | None]:
-    prefix = read_exact(sock, 4)
+def receive_image(sock: socket.socket, deadline: float | None = None) -> tuple[bytes, int, int, str | None]:
+    prefix = read_exact(sock, 4, deadline=deadline)
     if prefix != MAGIC:
-        message = read_line(sock, prefix)
+        message = read_line(sock, prefix, deadline=deadline)
         raise RuntimeError(f"ESP returned text instead of image: {message}")
 
-    header = prefix + read_exact(sock, HEADER_STRUCT.size - len(prefix))
+    header = prefix + read_exact(sock, HEADER_STRUCT.size - len(prefix), deadline=deadline)
     _, jpg_len, width, height, image_format, _ = HEADER_STRUCT.unpack(header)
     if image_format != 1:
         raise RuntimeError(f"Unsupported image format: {image_format}")
 
-    image_data = read_exact(sock, jpg_len)
-    trailing_reply = read_line(sock)
+    image_data = read_exact(sock, jpg_len, deadline=deadline)
+    trailing_reply = read_line(sock, deadline=deadline)
     return image_data, width, height, trailing_reply
 
 
@@ -112,6 +207,13 @@ def capture_image(
             "Provide mac after pairing or once the ESP is discoverable."
         )
 
+    deadline = time.monotonic() + timeout if timeout is not None else None
+    if deadline is None:
+        readiness_timeout = 18.0
+    else:
+        readiness_timeout = max(1.0, min(18.0, deadline - time.monotonic()))
+    ensure_device_ready(mac, name=name, timeout=readiness_timeout)
+
     sock = socket.socket(
         socket.AF_BLUETOOTH,
         socket.SOCK_STREAM,
@@ -120,26 +222,27 @@ def capture_image(
     sock.settimeout(timeout)
 
     try:
+        _set_timeout_for_deadline(sock, deadline)
         sock.connect((mac, channel))
-        send_command(sock, "PING")
-        reply = read_line(sock)
+        send_command(sock, "PING", deadline=deadline)
+        reply = read_line(sock, deadline=deadline)
         if reply != "PONG":
             raise RuntimeError(f"Unexpected PING reply: {reply}")
 
         if size:
-            send_command(sock, f"SIZE {size}")
-            size_reply = read_line(sock)
+            send_command(sock, f"SIZE {size}", deadline=deadline)
+            size_reply = read_line(sock, deadline=deadline)
             if size_reply != f"OK SIZE {size}":
                 raise RuntimeError(f"Unexpected SIZE reply: {size_reply}")
 
         if quality is not None:
-            send_command(sock, f"QUALITY {quality}")
-            quality_reply = read_line(sock)
+            send_command(sock, f"QUALITY {quality}", deadline=deadline)
+            quality_reply = read_line(sock, deadline=deadline)
             if quality_reply != f"OK QUALITY {quality}":
                 raise RuntimeError(f"Unexpected QUALITY reply: {quality_reply}")
 
-        send_command(sock, "SNAP")
-        image_data, _width, _height, trailing_reply = receive_image(sock)
+        send_command(sock, "SNAP", deadline=deadline)
+        image_data, _width, _height, trailing_reply = receive_image(sock, deadline=deadline)
         if trailing_reply and trailing_reply != "OK SNAP_DONE":
             raise RuntimeError(f"Unexpected SNAP reply: {trailing_reply}")
 

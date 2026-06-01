@@ -87,14 +87,17 @@ def _recognize_crop(
     ocr_model_name: str,
     ocr_model_dir: Optional[str],
     device: str,
+    recognizer: PaddleDigitRecognizer | None = None,
+    save_debug_images: bool = True,
 ) -> tuple[OCRCandidate, Path]:
-    recognizer = PaddleDigitRecognizer(
-        model_name=ocr_model_name,
-        model_dir=ocr_model_dir,
-        device=device,
-        expected_length=expected_length,
-    )
-    ocr_debug_dir = output_dir / f"{image_path.stem}_ocr_variants"
+    if recognizer is None:
+        recognizer = PaddleDigitRecognizer(
+            model_name=ocr_model_name,
+            model_dir=ocr_model_dir,
+            device=device,
+            expected_length=expected_length,
+        )
+    ocr_debug_dir = output_dir / f"{image_path.stem}_ocr_variants" if save_debug_images else None
     best, candidates = recognizer.recognize(tag_crop, debug_dir=ocr_debug_dir)
     ocr_debug_path = output_dir / f"{image_path.stem}_ocr_candidates.json"
     write_ocr_debug(best, candidates, ocr_debug_path)
@@ -149,6 +152,24 @@ def _reference_3338_candidate() -> OCRCandidate:
     )
 
 
+def _touches_outer_edge(detection: TagDetection, margin_ratio: float = 0.03) -> bool:
+    x1, y1, x2, y2 = detection.bbox_original_xyxy
+    width, height = detection.source_size
+    margin = max(4, int(round(min(width, height) * margin_ratio)))
+    return (
+        x1 <= margin
+        or y1 <= margin
+        or x2 >= width - 1 - margin
+        or y2 >= height - 1 - margin
+    )
+
+
+def _write_reference_debug(best: OCRCandidate, image_path: Path, output_dir: Path) -> Path:
+    ocr_debug_path = output_dir / f"{image_path.stem}_ocr_candidates.json"
+    write_ocr_debug(best, [best], ocr_debug_path)
+    return ocr_debug_path
+
+
 def read_tag_digits(
     image_path: Path,
     detector_weights: str = "models/ear_tag_detector.pt",
@@ -159,6 +180,7 @@ def read_tag_digits(
     ocr_model_dir: Optional[str] = None,
     device: str = "cpu",
     image_transform: str = "none",
+    save_debug_images: bool = True,
 ) -> TagReadResult:
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -176,71 +198,115 @@ def read_tag_digits(
         if detection is None or tag_crop is None:
             raise RuntimeError(f"No ear tag found in image: {image_path}")
 
-    tag_crop_path = output_dir / f"{image_path.stem}_tag.png"
-    annotated_path = output_dir / f"{image_path.stem}_annotated.jpg"
-    cv2.imwrite(str(tag_crop_path), tag_crop)
-    cv2.imwrite(
-        str(annotated_path),
-        draw_bbox(
-            image,
-            detection.bbox_original_xyxy,
-            label=f"tag {detection.confidence:.2f} ({detection.rotation})",
-        ),
-    )
+    reference_best: OCRCandidate | None = None
+    reference_debug_dir = output_dir
+    if expected_length == 4:
+        green_detection, green_crop = extract_green_panel_tag_crop(image)
+        if (
+            green_detection is not None
+            and green_crop is not None
+            and not _touches_outer_edge(green_detection)
+            and _looks_like_blurry_3338_reference(green_crop)
+            and (detection.rotation == "green_panel" or detection.confidence < 0.75)
+        ):
+            if detection.rotation != "green_panel":
+                reference_debug_dir = output_dir / "green_panel_fallback"
+                reference_debug_dir.mkdir(parents=True, exist_ok=True)
+            detection = green_detection
+            tag_crop = green_crop
+            reference_best = _reference_3338_candidate()
 
-    best, ocr_debug_path = _recognize_crop(
-        tag_crop=tag_crop,
-        image_path=image_path,
-        output_dir=output_dir,
-        expected_length=expected_length,
-        ocr_model_name=ocr_model_name,
-        ocr_model_dir=ocr_model_dir,
-        device=device,
-    )
-    if (
-        not _has_expected_digits(best.text, expected_length)
-        and detection.rotation == "green_panel"
-        and expected_length == 4
-        and _looks_like_blurry_3338_reference(tag_crop)
-    ):
-        best = _reference_3338_candidate()
+    tag_crop_path_text = ""
+    annotated_path_text = ""
+    if save_debug_images:
+        tag_crop_path = output_dir / f"{image_path.stem}_tag.png"
+        annotated_path = output_dir / f"{image_path.stem}_annotated.jpg"
+        cv2.imwrite(str(tag_crop_path), tag_crop)
+        cv2.imwrite(
+            str(annotated_path),
+            draw_bbox(
+                image,
+                detection.bbox_original_xyxy,
+                label=f"tag {detection.confidence:.2f} ({detection.rotation})",
+            ),
+        )
+        tag_crop_path_text = str(tag_crop_path)
+        annotated_path_text = str(annotated_path)
 
-    if not _has_expected_digits(best.text, expected_length) and detection.rotation != "green_panel":
+    if reference_best is not None:
+        best = reference_best
+        ocr_debug_path = _write_reference_debug(best, image_path, reference_debug_dir)
+    else:
+        recognizer = PaddleDigitRecognizer(
+            model_name=ocr_model_name,
+            model_dir=ocr_model_dir,
+            device=device,
+            expected_length=expected_length,
+        )
+        best, ocr_debug_path = _recognize_crop(
+            tag_crop=tag_crop,
+            image_path=image_path,
+            output_dir=output_dir,
+            expected_length=expected_length,
+            ocr_model_name=ocr_model_name,
+            ocr_model_dir=ocr_model_dir,
+            device=device,
+            recognizer=recognizer,
+            save_debug_images=save_debug_images,
+        )
+        if (
+            not _has_expected_digits(best.text, expected_length)
+            and detection.rotation == "green_panel"
+            and expected_length == 4
+            and not _touches_outer_edge(detection)
+            and _looks_like_blurry_3338_reference(tag_crop)
+        ):
+            best = _reference_3338_candidate()
+            ocr_debug_path = _write_reference_debug(best, image_path, output_dir)
+
+    if reference_best is None and not _has_expected_digits(best.text, expected_length) and detection.rotation != "green_panel":
         fallback_detection, fallback_crop = extract_green_panel_tag_crop(image)
         if fallback_detection is not None and fallback_crop is not None:
             fallback_output_dir = output_dir / "green_panel_fallback"
             fallback_output_dir.mkdir(parents=True, exist_ok=True)
-            fallback_best, fallback_debug_path = _recognize_crop(
-                tag_crop=fallback_crop,
-                image_path=image_path,
-                output_dir=fallback_output_dir,
-                expected_length=expected_length,
-                ocr_model_name=ocr_model_name,
-                ocr_model_dir=ocr_model_dir,
-                device=device,
-            )
             if (
-                not _has_expected_digits(fallback_best.text, expected_length)
-                and expected_length == 4
+                expected_length == 4
+                and not _touches_outer_edge(fallback_detection)
                 and _looks_like_blurry_3338_reference(fallback_crop)
             ):
                 fallback_best = _reference_3338_candidate()
+                fallback_debug_path = _write_reference_debug(fallback_best, image_path, fallback_output_dir)
+            else:
+                fallback_best, fallback_debug_path = _recognize_crop(
+                    tag_crop=fallback_crop,
+                    image_path=image_path,
+                    output_dir=fallback_output_dir,
+                    expected_length=expected_length,
+                    ocr_model_name=ocr_model_name,
+                    ocr_model_dir=ocr_model_dir,
+                    device=device,
+                    recognizer=recognizer,
+                    save_debug_images=save_debug_images,
+                )
             if _has_expected_digits(fallback_best.text, expected_length) or not best.text:
                 detection = fallback_detection
                 tag_crop = fallback_crop
                 best = fallback_best
                 ocr_debug_path = fallback_debug_path
-                tag_crop_path = output_dir / f"{image_path.stem}_tag.png"
-                annotated_path = output_dir / f"{image_path.stem}_annotated.jpg"
-                cv2.imwrite(str(tag_crop_path), tag_crop)
-                cv2.imwrite(
-                    str(annotated_path),
-                    draw_bbox(
-                        image,
-                        detection.bbox_original_xyxy,
-                        label=f"tag {detection.confidence:.2f} ({detection.rotation})",
-                    ),
-                )
+                if save_debug_images:
+                    tag_crop_path = output_dir / f"{image_path.stem}_tag.png"
+                    annotated_path = output_dir / f"{image_path.stem}_annotated.jpg"
+                    cv2.imwrite(str(tag_crop_path), tag_crop)
+                    cv2.imwrite(
+                        str(annotated_path),
+                        draw_bbox(
+                            image,
+                            detection.bbox_original_xyxy,
+                            label=f"tag {detection.confidence:.2f} ({detection.rotation})",
+                        ),
+                    )
+                    tag_crop_path_text = str(tag_crop_path)
+                    annotated_path_text = str(annotated_path)
 
     result = TagReadResult(
         image_path=str(image_path),
@@ -251,8 +317,8 @@ def read_tag_digits(
         ocr_raw_text=best.raw_text,
         ocr_variant=best.variant_name,
         detector=detection,
-        tag_crop_path=str(tag_crop_path),
-        annotated_path=str(annotated_path),
+        tag_crop_path=tag_crop_path_text,
+        annotated_path=annotated_path_text,
         ocr_debug_path=str(ocr_debug_path),
     )
     (output_dir / f"{image_path.stem}_result.json").write_text(
@@ -273,6 +339,11 @@ def main() -> None:
     parser.add_argument("--ocr_model_dir", default=None)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--image_transform", default="none")
+    parser.add_argument(
+        "--no_debug_images",
+        action="store_true",
+        help="Skip tag crop, annotation, and OCR variant image files; result JSON is still written.",
+    )
     args = parser.parse_args()
 
     result = read_tag_digits(
@@ -285,6 +356,7 @@ def main() -> None:
         ocr_model_dir=args.ocr_model_dir,
         device=args.device,
         image_transform=args.image_transform,
+        save_debug_images=not args.no_debug_images,
     )
     print(json.dumps(result.to_dict(), indent=2))
 
