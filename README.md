@@ -1,5 +1,8 @@
 # ID Reader
 
+Note: this README documents the older ESP32 OV5640 reader. For the newer
+Raspberry Pi Bluetooth reader, see `NEW_IDREADER_README.md`.
+
 This project captures an image from an ESP32 OV5640 camera over Classic Bluetooth,
 reads the cattle ear-tag number in the image with the bundled `tagreader`, and
 returns a confirmed four-digit tag ID.

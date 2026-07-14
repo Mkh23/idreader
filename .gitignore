@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 watch/*.jpg
+test/
 tagreader/.venv*/
 tagreader/outputs/
 tagreader/src/__pycache__/

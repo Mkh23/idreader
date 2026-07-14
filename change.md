@@ -24,3 +24,7 @@
 - Live `pipeline3` async IDReader test: dispatch returned in `0.005s`, final
   tag `2843` returned in `32.279s`, and the ESP32 image was saved as
   `idreader/watch/capture_20260601_061639_840721.jpg`.
+- Final cleanup removed generated cache/output files, old live capture images
+  from `watch/`, and the top-level evaluation dataset folder `test/`. Runtime
+  files, models, firmware, scripts, and the `.venv311` environment were kept so
+  the live pipeline still works on this Pi.

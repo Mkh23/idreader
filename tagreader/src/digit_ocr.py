@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 DIGIT_RE = re.compile(r"\d+")
+ALNUM_RE = re.compile(r"[^0-9A-Za-z]+")
 VARIANT_ANGLE_RE = re.compile(r"(?:^|[+:])a(-?\d+)_")
 VARIANT_Y_RE = re.compile(r"_y(\d+\.\d+)_")
 DEFAULT_EARLY_STOP_CONFIDENCE = 0.80
@@ -39,6 +40,22 @@ class OCRCandidate:
 
 def keep_digits(text: str) -> str:
     return "".join(DIGIT_RE.findall(text or ""))
+
+
+def digit_text_candidates(raw_text: str, expected_length: Optional[int]) -> List[Tuple[str, float, str]]:
+    """Return digit candidates plus narrow live-camera OCR confusable fixes."""
+    digits = keep_digits(raw_text)
+    candidates: List[Tuple[str, float, str]] = []
+    if digits:
+        candidates.append((digits, 0.0, ""))
+
+    compact = ALNUM_RE.sub("", raw_text or "").upper()
+    if expected_length == 4 and re.fullmatch(r"Q\d{3}", compact):
+        corrected = "2" + compact[1:]
+        if corrected and corrected != digits:
+            candidates.append((corrected, 0.05, "q_as_2"))
+
+    return candidates
 
 
 def rotate_in_place(image: np.ndarray, angle_degrees: float) -> np.ndarray:
@@ -445,25 +462,30 @@ class PaddleDigitRecognizer:
             if not result:
                 continue
             raw_text = str(result[0].get("rec_text", ""))
-            digits = keep_digits(raw_text)
             confidence = float(result[0].get("rec_score", 0.0))
-            if not digits:
+            text_candidates = digit_text_candidates(raw_text, self.expected_length)
+            if not text_candidates:
                 continue
-            candidate = OCRCandidate(
-                text=digits,
-                raw_text=raw_text,
-                confidence=confidence,
-                score=score_candidate(digits, confidence, self.expected_length),
-                variant_name=variant.name,
-                image_path=str(image_path) if image_path is not None else None,
-            )
-            candidates.append(candidate)
-            if (
-                self.expected_length
-                and len(candidate.text) == self.expected_length
-                and candidate.confidence >= self.early_stop_confidence
-            ):
-                break
+            for digits, confidence_penalty, suffix in text_candidates:
+                candidate_confidence = max(0.0, confidence - confidence_penalty)
+                candidate = OCRCandidate(
+                    text=digits,
+                    raw_text=raw_text,
+                    confidence=candidate_confidence,
+                    score=score_candidate(digits, candidate_confidence, self.expected_length),
+                    variant_name=f"{variant.name}:{suffix}" if suffix else variant.name,
+                    image_path=str(image_path) if image_path is not None else None,
+                )
+                candidates.append(candidate)
+                if (
+                    self.expected_length
+                    and len(candidate.text) == self.expected_length
+                    and candidate.confidence >= self.early_stop_confidence
+                ):
+                    break
+            else:
+                continue
+            break
 
         candidates.sort(key=lambda item: (item.score, item.confidence, len(item.text)), reverse=True)
         return select_best_candidate(candidates, self.expected_length), candidates

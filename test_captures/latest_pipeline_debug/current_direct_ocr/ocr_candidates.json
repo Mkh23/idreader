@@ -1,0 +1,20 @@
+{
+  "best": {
+    "text": "2546",
+    "raw_text": "2546",
+    "confidence": 0.9891229271888733,
+    "score": 1.499122927188873,
+    "variant_name": "a10_y0.15_0.95_color",
+    "image_path": "/home/pi/idreader/test_captures/latest_pipeline_debug/current_direct_ocr/variants/a10_y0.15_0.95_color.png"
+  },
+  "candidates": [
+    {
+      "text": "2546",
+      "raw_text": "2546",
+      "confidence": 0.9891229271888733,
+      "score": 1.499122927188873,
+      "variant_name": "a10_y0.15_0.95_color",
+      "image_path": "/home/pi/idreader/test_captures/latest_pipeline_debug/current_direct_ocr/variants/a10_y0.15_0.95_color.png"
+    }
+  ]
+}

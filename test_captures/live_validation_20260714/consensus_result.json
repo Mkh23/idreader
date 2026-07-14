@@ -1,0 +1,19 @@
+{
+  "confirmed": false,
+  "digits": "",
+  "support": 0,
+  "weighted_score": 0.0,
+  "status": "no_readable_id",
+  "attempts": [
+    {
+      "index": 1,
+      "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/captures/capture_20260706_151004_375615.jpg",
+      "ok": false,
+      "digits": "5",
+      "confidence": 0.4835447669029236,
+      "reason": "unexpected_digit_length",
+      "error": null,
+      "result_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/capture_20260706_151004_375615_result.json"
+    }
+  ]
+}

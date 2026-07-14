@@ -1,0 +1,37 @@
+{
+  "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_rescue_conse_398763f9/captures/capture_20260706_153448_737503.jpg",
+  "image_transform": "none",
+  "digits": "2546",
+  "ocr_confidence": 0.9915432333946228,
+  "ocr_score": 1.5015432333946226,
+  "ocr_raw_text": "2546",
+  "ocr_variant": "orig:text_region0_y0.00_1.00_gray",
+  "detector": {
+    "rotation": "ocr_fallback_rot90_detector_row_supported",
+    "confidence": 0.0,
+    "selection_score": 10.0,
+    "bbox_original_xyxy": [
+      903,
+      0,
+      1242,
+      1079
+    ],
+    "bbox_oriented_xyxy": [
+      0,
+      903,
+      1079,
+      1242
+    ],
+    "source_size": [
+      1920,
+      1080
+    ],
+    "oriented_size": [
+      1080,
+      1920
+    ]
+  },
+  "tag_crop_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_rescue_conse_398763f9/reads/capture_20260706_153448_737503/capture_20260706_153448_737503_tag.png",
+  "annotated_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_rescue_conse_398763f9/reads/capture_20260706_153448_737503/capture_20260706_153448_737503_annotated.jpg",
+  "ocr_debug_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_rescue_conse_398763f9/reads/capture_20260706_153448_737503/direct_ocr_fallback_1/capture_20260706_153448_737503_ocr_candidates.json"
+}

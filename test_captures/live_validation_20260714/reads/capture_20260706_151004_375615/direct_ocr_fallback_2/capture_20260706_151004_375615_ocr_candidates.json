@@ -1,0 +1,60 @@
+{
+  "best": {
+    "text": "5",
+    "raw_text": "5",
+    "confidence": 0.4835447669029236,
+    "score": 0.16354476690292363,
+    "variant_name": "orig:a0_y0.55_1.00_color",
+    "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/direct_ocr_fallback_2/capture_20260706_151004_375615_ocr_variants/orig:a0_y0.55_1.00_color.png"
+  },
+  "candidates": [
+    {
+      "text": "5",
+      "raw_text": "5",
+      "confidence": 0.4835447669029236,
+      "score": 0.16354476690292363,
+      "variant_name": "orig:a0_y0.55_1.00_color",
+      "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/direct_ocr_fallback_2/capture_20260706_151004_375615_ocr_variants/orig:a0_y0.55_1.00_color.png"
+    },
+    {
+      "text": "5",
+      "raw_text": "5",
+      "confidence": 0.399245023727417,
+      "score": 0.07924502372741699,
+      "variant_name": "orig:a0_y0.62_1.00_gray",
+      "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/direct_ocr_fallback_2/capture_20260706_151004_375615_ocr_variants/orig:a0_y0.62_1.00_gray.png"
+    },
+    {
+      "text": "5",
+      "raw_text": "5S",
+      "confidence": 0.20863176882266998,
+      "score": -0.11136823117733,
+      "variant_name": "orig:a0_y0.55_1.00_sharp",
+      "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/direct_ocr_fallback_2/capture_20260706_151004_375615_ocr_variants/orig:a0_y0.55_1.00_sharp.png"
+    },
+    {
+      "text": "5",
+      "raw_text": "5",
+      "confidence": 0.1508619338274002,
+      "score": -0.16913806617259977,
+      "variant_name": "orig:a0_y0.55_1.00_gray",
+      "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/direct_ocr_fallback_2/capture_20260706_151004_375615_ocr_variants/orig:a0_y0.55_1.00_gray.png"
+    },
+    {
+      "text": "5",
+      "raw_text": "5",
+      "confidence": 0.10845629125833511,
+      "score": -0.21154370874166487,
+      "variant_name": "orig:a0_y0.55_1.00_sharp_gray",
+      "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/direct_ocr_fallback_2/capture_20260706_151004_375615_ocr_variants/orig:a0_y0.55_1.00_sharp_gray.png"
+    },
+    {
+      "text": "",
+      "raw_text": "SN",
+      "confidence": 0.19743674993515015,
+      "score": -1.0,
+      "variant_name": "orig:a0_y0.62_1.00_color:raw_alnum",
+      "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/direct_ocr_fallback_2/capture_20260706_151004_375615_ocr_variants/orig:a0_y0.62_1.00_color.png"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "best": {
+    "text": "",
+    "raw_text": "E",
+    "confidence": 0.4963126480579376,
+    "score": -1.0,
+    "variant_name": "orig:a0_y0.62_1.00_green:raw_alnum",
+    "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/direct_ocr_fallback_1/capture_20260706_151004_375615_ocr_variants/orig:a0_y0.62_1.00_green.png"
+  },
+  "candidates": [
+    {
+      "text": "",
+      "raw_text": "E",
+      "confidence": 0.4963126480579376,
+      "score": -1.0,
+      "variant_name": "orig:a0_y0.62_1.00_green:raw_alnum",
+      "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/direct_ocr_fallback_1/capture_20260706_151004_375615_ocr_variants/orig:a0_y0.62_1.00_green.png"
+    },
+    {
+      "text": "",
+      "raw_text": "A",
+      "confidence": 0.30663880705833435,
+      "score": -1.0,
+      "variant_name": "orig:a0_y0.55_1.00_color:raw_alnum",
+      "image_path": "/home/pi/idreader_pi/outputs/bluetooth_requests/validation_one_20260714_122306/reads/capture_20260706_151004_375615/direct_ocr_fallback_1/capture_20260706_151004_375615_ocr_variants/orig:a0_y0.55_1.00_color.png"
+    }
+  ]
+}

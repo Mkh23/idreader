@@ -12,7 +12,9 @@ from pathlib import Path
 MAGIC = b"IMG1"
 HEADER_STRUCT = struct.Struct("<4sIHHB3s")
 DEFAULT_DEVICE_NAME = "ESP32_OV5640_CAM"
-_READY_CHECKED_DEVICES: set[str] = set()
+READY_CACHE_SECONDS = 15.0
+RECOVERY_WAIT_SECONDS = 1.5
+_READY_CHECKED_DEVICES: dict[str, float] = {}
 
 
 def discover_mac(name: str) -> str | None:
@@ -64,15 +66,24 @@ def ensure_device_ready(
     mac: str,
     name: str = DEFAULT_DEVICE_NAME,
     timeout: float = 18.0,
+    force: bool = False,
+    preconnect: bool = False,
 ) -> bool:
     """Best-effort first-use BlueZ readiness check for the ESP32 camera.
 
     Capture still opens a fresh RFCOMM socket, so this only makes sure BlueZ
-    is powered on, trusts the known ESP32 MAC, and asks BlueZ to connect before
-    the first socket attempt. The check is cached per process to avoid slowing
-    down retries.
+    is powered on and trusts the known ESP32 MAC. The check is cached briefly
+    per process to avoid duplicate bluetoothctl calls inside one capture, but
+    it is refreshed between scans.
     """
-    if not mac or mac in _READY_CHECKED_DEVICES:
+    if not mac:
+        return True
+    last_ready = _READY_CHECKED_DEVICES.get(mac)
+    if (
+        not force
+        and last_ready is not None
+        and time.monotonic() - last_ready < READY_CACHE_SECONDS
+    ):
         return True
 
     deadline = time.monotonic() + max(1.0, timeout)
@@ -101,7 +112,7 @@ def ensure_device_ready(
             )
             paired, trusted, connected = _bluetoothctl_info(mac, timeout=remaining(5.0))
 
-        if paired and not connected and time.monotonic() < deadline:
+        if preconnect and paired and not connected and time.monotonic() < deadline:
             cmds = f"power on\ntrust {mac}\nconnect {mac}\nexit\n"
             subprocess.run(
                 ["bluetoothctl"],
@@ -117,9 +128,45 @@ def ensure_device_ready(
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         ok = False
     finally:
-        _READY_CHECKED_DEVICES.add(mac)
+        if ok:
+            _READY_CHECKED_DEVICES[mac] = time.monotonic()
+        else:
+            _READY_CHECKED_DEVICES.pop(mac, None)
 
     return ok
+
+
+def _bluetoothctl_disconnect(mac: str, timeout: float = 8.0) -> None:
+    if not mac:
+        return
+    try:
+        subprocess.run(
+            ["bluetoothctl", "disconnect", mac],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def _is_recoverable_capture_error(exc: BaseException) -> bool:
+    if isinstance(exc, (ConnectionError, TimeoutError, OSError, socket.timeout)):
+        return True
+    message = str(exc).lower()
+    recoverable_fragments = (
+        "socket closed",
+        "timed out",
+        "protocol error",
+        "connection",
+        "host is down",
+        "network is down",
+        "rfcomm",
+        "bluetooth",
+        "device or resource busy",
+    )
+    return any(fragment in message for fragment in recoverable_fragments)
 
 
 def _set_timeout_for_deadline(sock: socket.socket, deadline: float | None) -> None:
@@ -193,6 +240,7 @@ def capture_image(
     quality: int | None = None,
     output_dir: Path | str | None = None,
     timeout: float = 60.0,
+    connect_retries: int = 4,
 ) -> Path:
     """Trigger the ESP32 camera and save one JPEG into the watch folder."""
     if output_dir is None:
@@ -208,49 +256,80 @@ def capture_image(
         )
 
     deadline = time.monotonic() + timeout if timeout is not None else None
-    if deadline is None:
-        readiness_timeout = 18.0
-    else:
-        readiness_timeout = max(1.0, min(18.0, deadline - time.monotonic()))
-    ensure_device_ready(mac, name=name, timeout=readiness_timeout)
+    attempts = max(1, int(connect_retries))
+    last_error: BaseException | None = None
 
-    sock = socket.socket(
-        socket.AF_BLUETOOTH,
-        socket.SOCK_STREAM,
-        socket.BTPROTO_RFCOMM,
-    )
-    sock.settimeout(timeout)
+    for attempt in range(1, attempts + 1):
+        if deadline is not None and deadline - time.monotonic() <= 1.0:
+            if last_error is not None:
+                raise TimeoutError(f"Capture timed out after retry: {last_error}") from last_error
+            raise TimeoutError("Capture timed out before Bluetooth connect")
 
-    try:
-        _set_timeout_for_deadline(sock, deadline)
-        sock.connect((mac, channel))
-        send_command(sock, "PING", deadline=deadline)
-        reply = read_line(sock, deadline=deadline)
-        if reply != "PONG":
-            raise RuntimeError(f"Unexpected PING reply: {reply}")
+        if deadline is None:
+            readiness_timeout = 18.0
+        else:
+            readiness_timeout = max(1.0, min(18.0, deadline - time.monotonic()))
+        ensure_device_ready(
+            mac,
+            name=name,
+            timeout=readiness_timeout,
+            force=attempt > 1,
+        )
 
-        if size:
-            send_command(sock, f"SIZE {size}", deadline=deadline)
-            size_reply = read_line(sock, deadline=deadline)
-            if size_reply != f"OK SIZE {size}":
-                raise RuntimeError(f"Unexpected SIZE reply: {size_reply}")
+        sock = socket.socket(
+            socket.AF_BLUETOOTH,
+            socket.SOCK_STREAM,
+            socket.BTPROTO_RFCOMM,
+        )
+        sock.settimeout(timeout)
 
-        if quality is not None:
-            send_command(sock, f"QUALITY {quality}", deadline=deadline)
-            quality_reply = read_line(sock, deadline=deadline)
-            if quality_reply != f"OK QUALITY {quality}":
-                raise RuntimeError(f"Unexpected QUALITY reply: {quality_reply}")
+        try:
+            _set_timeout_for_deadline(sock, deadline)
+            sock.connect((mac, channel))
+            send_command(sock, "PING", deadline=deadline)
+            reply = read_line(sock, deadline=deadline)
+            if reply != "PONG":
+                raise RuntimeError(f"Unexpected PING reply: {reply}")
 
-        send_command(sock, "SNAP", deadline=deadline)
-        image_data, _width, _height, trailing_reply = receive_image(sock, deadline=deadline)
-        if trailing_reply and trailing_reply != "OK SNAP_DONE":
-            raise RuntimeError(f"Unexpected SNAP reply: {trailing_reply}")
+            if size:
+                send_command(sock, f"SIZE {size}", deadline=deadline)
+                size_reply = read_line(sock, deadline=deadline)
+                if size_reply != f"OK SIZE {size}":
+                    raise RuntimeError(f"Unexpected SIZE reply: {size_reply}")
 
-        output_path = build_output_path(output_dir)
-        output_path.write_bytes(image_data)
-        return output_path
-    finally:
-        sock.close()
+            if quality is not None:
+                send_command(sock, f"QUALITY {quality}", deadline=deadline)
+                quality_reply = read_line(sock, deadline=deadline)
+                if quality_reply != f"OK QUALITY {quality}":
+                    raise RuntimeError(f"Unexpected QUALITY reply: {quality_reply}")
+
+            send_command(sock, "SNAP", deadline=deadline)
+            image_data, _width, _height, trailing_reply = receive_image(sock, deadline=deadline)
+            if trailing_reply and trailing_reply != "OK SNAP_DONE":
+                raise RuntimeError(f"Unexpected SNAP reply: {trailing_reply}")
+
+            output_path = build_output_path(output_dir)
+            output_path.write_bytes(image_data)
+            return output_path
+        except Exception as exc:
+            last_error = exc
+            _READY_CHECKED_DEVICES.pop(mac, None)
+            recoverable = _is_recoverable_capture_error(exc)
+            if recoverable:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                _bluetoothctl_disconnect(mac, timeout=4.0)
+            if attempt >= attempts or not recoverable:
+                raise
+            if deadline is not None and deadline - time.monotonic() <= RECOVERY_WAIT_SECONDS + 1.0:
+                raise
+            time.sleep(RECOVERY_WAIT_SECONDS)
+        finally:
+            sock.close()
+
+    raise RuntimeError("Bluetooth capture failed without a specific error")
 
 
 def parse_args() -> argparse.Namespace:
@@ -296,6 +375,12 @@ def parse_args() -> argparse.Namespace:
         default=60.0,
         help="Socket timeout in seconds.",
     )
+    parser.add_argument(
+        "--connect-retries",
+        type=int,
+        default=4,
+        help="Bluetooth RFCOMM attempts before failing (default: 4).",
+    )
     return parser.parse_args()
 
 
@@ -322,6 +407,7 @@ def main() -> int:
             quality=args.quality,
             output_dir=output_dir,
             timeout=args.timeout,
+            connect_retries=args.connect_retries,
         )
         print(f"Saved image to {output_path}")
         return 0
